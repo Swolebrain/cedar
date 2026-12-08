@@ -22,6 +22,7 @@ mod compiled_policies;
 pub use compiled_policies::{CompiledPolicies, CompiledPolicy, CompiledPolicySet};
 mod compiler;
 mod enforcer;
+pub(crate) use enforcer::enforce_compiled_policyset_with_footprint;
 mod extractor;
 mod verifier;
 

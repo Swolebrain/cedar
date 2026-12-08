@@ -24,10 +24,12 @@ mod symccopt;
 use cedar_policy::{Effect, Policy, PolicySet, RequestEnv, Schema};
 use nonempty::{nonempty, NonEmpty};
 use std::fmt;
+use std::sync::Arc;
 
 use err::{Error, Result};
 use solver::Solver;
 use symcc::{well_typed_policies, well_typed_policy, Environment, SymCompiler};
+use symccopt::enforce_compiled_policyset_with_footprint;
 use symccopt::{
     verify_always_allows_opt, verify_always_denies_opt, verify_always_matches_opt,
     verify_disjoint_opt, verify_equivalent_opt, verify_implies_opt, verify_matches_disjoint_opt,
@@ -274,6 +276,28 @@ impl CompiledPolicySet {
                 symenv,
             )?,
         })
+    }
+
+    /// Returns the authorization term: a [`Term`](term::Term) of type `Bool`
+    /// that is true iff this policyset allows the request represented by
+    /// [`Self::symenv()`].
+    ///
+    /// This can be combined with other terms (e.g. using [`term_factory`]) to
+    /// build custom queries. Such queries must also include the
+    /// [`well_formedness_asserts_with_footprint()`] of this policyset, and can
+    /// be solved with [`CedarSymCompiler::check_unsat_raw()`] using
+    /// [`Self::symenv()`].
+    ///
+    /// NOTE: This API is an experimental feature that may break or change in the future.
+    pub fn term(&self) -> &term::Term {
+        &self.policies.term
+    }
+
+    /// Returns the symbolic environment this policyset was compiled for.
+    ///
+    /// NOTE: This API is an experimental feature that may break or change in the future.
+    pub fn symenv(&self) -> &SymEnv {
+        &self.policies.symenv
     }
 }
 
@@ -1425,4 +1449,49 @@ pub fn disjoint_asserts<'a>(
             CompiledPolicies::PolicySet(&policies2.policies)
         ],
     }
+}
+
+/// Returns the entity-hierarchy well-formedness assumptions (acyclicity and
+/// transitivity) that must accompany any custom query built from the
+/// [`CompiledPolicySet::term()`] of `policies`, with the `extra` entity terms
+/// added to the footprint: each gets an acyclicity constraint, and
+/// transitivity is asserted over the union of the footprint of `policies` and
+/// `extra`. With no `extra` terms, these are the same well-formedness
+/// assumptions that [`always_allows_asserts()`] uses for `policies`.
+///
+/// The footprint of a policyset only contains the terms whose ancestors it
+/// reads, i.e., the terms that may appear on the left of `in`. That suffices
+/// when the only constraints are the policies themselves. Callers need extra
+/// terms when they add their own constraints on the ancestors of terms that
+/// may not be on the left of any `in`. For example, a caller that asserts
+/// `principal`'s ancestors are exactly `{Group::"g"}` for a policy that only
+/// uses `resource.owner in principal` must pass `principal` (and
+/// `Group::"g"`, if its ancestors matter): otherwise transitivity between
+/// `resource.owner` and `principal` is not asserted, and the solver may pick
+/// a `resource.owner` that has `principal` as an ancestor but not
+/// `Group::"g"`, which no real entity store allows.
+///
+/// Each `extra` term should have entity type (e.g., a principal variable or
+/// an entity literal) or option-entity type (the form of footprint terms).
+/// Entity-typed terms are wrapped in `some` to match the footprint terms the
+/// compiler produces; terms of any other type are ignored. Both constraints
+/// hold in every well-formed entity store, so adding terms is always sound;
+/// it only costs a larger (quadratic) number of transitivity asserts.
+///
+/// The returned asserts contain only the well-formedness assumptions, not any
+/// query; the caller adds its own constraints and query terms, and can then
+/// use [`CedarSymCompiler::check_unsat_raw()`] with
+/// [`CompiledPolicySet::symenv()`].
+///
+/// NOTE: This API is an experimental feature, and the API may change
+/// or break in the future.
+pub fn well_formedness_asserts_with_footprint(
+    policies: &CompiledPolicySet,
+    extra: impl IntoIterator<Item = term::Term>,
+) -> Asserts {
+    Arc::new(
+        enforce_compiled_policyset_with_footprint(&policies.policies, extra)
+            .into_iter()
+            .collect(),
+    )
 }
